@@ -19,10 +19,6 @@ const (
 	pollMaxOptions = 12
 )
 
-type pollSender interface {
-	SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error)
-}
-
 func newSendPollCmd(flags *rootFlags) *cobra.Command {
 	var to string
 	var pick int
@@ -39,7 +35,7 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 			if to == "" {
 				return fmt.Errorf("--to is required")
 			}
-			cleaned, err := validatePollOptions(question, options, multi)
+			question, cleaned, err := validatePollOptions(question, options, multi)
 			if err != nil {
 				return err
 			}
@@ -87,7 +83,7 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-				return sendPollMessage(ctx, a.WA(), toJID, question, cleaned, multi, ephemeral)
+				return a.WA().SendPoll(ctx, toJID, question, cleaned, multi, ephemeral)
 			})
 			if err != nil {
 				return err
@@ -121,11 +117,11 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 }
 
 // validatePollOptions trims, deduplicates, and bounds-checks user-supplied
-// poll options. Returns the cleaned, ordered option list.
-func validatePollOptions(question string, options []string, multi int) ([]string, error) {
+// poll options. Returns the trimmed question and cleaned, ordered option list.
+func validatePollOptions(question string, options []string, multi int) (string, []string, error) {
 	q := strings.TrimSpace(question)
 	if q == "" {
-		return nil, fmt.Errorf("--question is required")
+		return "", nil, fmt.Errorf("--question is required")
 	}
 	cleaned := make([]string, 0, len(options))
 	seen := make(map[string]struct{}, len(options))
@@ -135,28 +131,24 @@ func validatePollOptions(question string, options []string, multi int) ([]string
 			continue
 		}
 		if _, dup := seen[opt]; dup {
-			return nil, fmt.Errorf("duplicate option %q", opt)
+			return "", nil, fmt.Errorf("duplicate option %q", opt)
 		}
 		seen[opt] = struct{}{}
 		cleaned = append(cleaned, opt)
 	}
 	if len(cleaned) < pollMinOptions {
-		return nil, fmt.Errorf("at least %d options are required (got %d)", pollMinOptions, len(cleaned))
+		return "", nil, fmt.Errorf("at least %d options are required (got %d)", pollMinOptions, len(cleaned))
 	}
 	if len(cleaned) > pollMaxOptions {
-		return nil, fmt.Errorf("at most %d options are allowed (got %d)", pollMaxOptions, len(cleaned))
+		return "", nil, fmt.Errorf("at most %d options are allowed (got %d)", pollMaxOptions, len(cleaned))
 	}
 	if multi < 1 {
-		return nil, fmt.Errorf("--multi must be at least 1")
+		return "", nil, fmt.Errorf("--multi must be at least 1")
 	}
 	if multi > len(cleaned) {
-		return nil, fmt.Errorf("--multi (%d) cannot exceed the number of options (%d)", multi, len(cleaned))
+		return "", nil, fmt.Errorf("--multi (%d) cannot exceed the number of options (%d)", multi, len(cleaned))
 	}
-	return cleaned, nil
-}
-
-func sendPollMessage(ctx context.Context, sender pollSender, to types.JID, question string, options []string, multi int, ephemeral bool) (types.MessageID, error) {
-	return sender.SendPoll(ctx, to, question, options, multi, ephemeral)
+	return q, cleaned, nil
 }
 
 func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID, question string, options []string, selectable uint32, now time.Time) {
@@ -183,7 +175,7 @@ func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID,
 }
 
 func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
-	cleaned, err := validatePollOptions(req.Question, req.Options, req.Selectable)
+	question, cleaned, err := validatePollOptions(req.Question, req.Options, req.Selectable)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -195,19 +187,19 @@ func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateReque
 		return sendDelegateResponse{}, err
 	}
 	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return sendPollMessage(ctx, a.WA(), toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
+		return a.WA().SendPoll(ctx, toJID, question, cleaned, req.Selectable, req.Ephemeral)
 	})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	persistOutboundPoll(ctx, a, toJID, string(msgID), req.Question, cleaned, uint32(req.Selectable), time.Now().UTC())
+	persistOutboundPoll(ctx, a, toJID, string(msgID), question, cleaned, uint32(req.Selectable), time.Now().UTC())
 	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
 	return sendDelegateResponse{
 		OK:       true,
 		Sent:     true,
 		To:       toJID.String(),
 		ID:       string(msgID),
-		Question: req.Question,
+		Question: question,
 		Options:  cleaned,
 	}, nil
 }

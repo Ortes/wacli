@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,8 +124,10 @@ func TestLiveSyncDecryptsAndStoresPollVote(t *testing.T) {
 	if votes[0].VoterJID != voter.String() {
 		t.Fatalf("voter = %q", votes[0].VoterJID)
 	}
-	want := []string{"Yes", "Maybe"}
-	if !sameStringSet(votes[0].Selected, want) {
+	got := append([]string(nil), votes[0].Selected...)
+	sort.Strings(got)
+	want := []string{"Maybe", "Yes"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("selected = %v want %v", votes[0].Selected, want)
 	}
 	_ = options
@@ -158,7 +162,7 @@ func TestLiveSyncWarnsWhenPollVoteRefersToUnknownPoll(t *testing.T) {
 	out := captureStderr(t, func() {
 		a.handleLiveSyncMessage(context.Background(), SyncOptions{}, voteEvt, &messagesStored, func(string, string) {}, nil)
 	})
-	if !contains(out, "poll_vote_unknown_poll") && !contains(out, "warning: poll vote") {
+	if !strings.Contains(out, "poll_vote_unknown_poll") && !strings.Contains(out, "warning: poll vote") {
 		t.Fatalf("expected unknown-poll warning, got:\n%s", out)
 	}
 	votes, err := a.db.ListPollVotes(chat.String(), "UNKNOWN-POLL")
@@ -170,38 +174,3 @@ func TestLiveSyncWarnsWhenPollVoteRefersToUnknownPoll(t *testing.T) {
 	}
 }
 
-func sameStringSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	count := func(s []string, v string) int {
-		n := 0
-		for _, x := range s {
-			if x == v {
-				n++
-			}
-		}
-		return n
-	}
-	for _, v := range a {
-		if count(a, v) != count(b, v) {
-			return false
-		}
-	}
-	return true
-}
-
-func contains(s, sub string) bool {
-	if len(sub) == 0 {
-		return true
-	}
-	if len(s) < len(sub) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -100,7 +101,7 @@ func newPollVoteCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			info, knownOptions, err := buildPollVoteInfo(a, toJID, msgID, senderOverride)
+			info, knownOptions, selectableCount, err := buildPollVoteInfo(a, toJID, msgID, senderOverride)
 			if err != nil {
 				return err
 			}
@@ -108,6 +109,9 @@ func newPollVoteCmd(flags *rootFlags) *cobra.Command {
 				if err := requirePollOptionsExist(knownOptions, cleaned); err != nil {
 					return err
 				}
+			}
+			if selectableCount > 0 && len(cleaned) > int(selectableCount) {
+				return fmt.Errorf("poll allows at most %d selection(s); you selected %d", selectableCount, len(cleaned))
 			}
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -162,7 +166,7 @@ func cleanVoteOptions(opts []string) ([]string, error) {
 		cleaned = append(cleaned, opt)
 	}
 	if len(cleaned) == 0 {
-		return nil, fmt.Errorf("at least one --option is required (use --option \"\" to retract a vote is not supported)")
+		return nil, fmt.Errorf("at least one --option is required; vote retraction is not supported")
 	}
 	return cleaned, nil
 }
@@ -182,20 +186,22 @@ func requirePollOptionsExist(known, requested []string) error {
 
 // buildPollVoteInfo resolves the MessageInfo whatsmeow needs to encrypt the
 // vote. Looks up the poll in the local store first; falls back to manually
-// supplied --sender for unknown polls.
-func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride string) (*types.MessageInfo, []string, error) {
+// supplied --sender for unknown polls. Returns selectableCount > 0 only when
+// the poll was found in the local store.
+func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride string) (*types.MessageInfo, []string, uint32, error) {
 	chatJID := chat.String()
 
 	var (
-		senderJID    types.JID
-		knownOptions []string
-		ts           time.Time
+		senderJID       types.JID
+		knownOptions    []string
+		selectableCount uint32
+		ts              time.Time
 	)
 	pollSenderRaw := strings.TrimSpace(senderOverride)
 	if pollSenderRaw != "" {
 		jid, err := wa.ParseUserOrJID(pollSenderRaw)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid --sender: %w", err)
+			return nil, nil, 0, fmt.Errorf("invalid --sender: %w", err)
 		}
 		senderJID = jid
 	}
@@ -205,6 +211,7 @@ func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride str
 	switch {
 	case err == nil:
 		knownOptions = append([]string(nil), poll.Options...)
+		selectableCount = poll.SelectableCount
 		if senderJID.IsEmpty() && strings.TrimSpace(poll.SenderJID) != "" {
 			if jid, perr := types.ParseJID(poll.SenderJID); perr == nil {
 				senderJID = jid
@@ -214,7 +221,7 @@ func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride str
 	case errors.Is(err, sql.ErrNoRows):
 		// Fine if the user supplied --sender (and this is a DM, or a group with override).
 	default:
-		return nil, nil, fmt.Errorf("lookup poll: %w", err)
+		return nil, nil, 0, fmt.Errorf("lookup poll: %w", err)
 	}
 
 	// Look up the original poll message to recover IsFromMe (and fall back
@@ -230,7 +237,7 @@ func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride str
 			ts = msg.Timestamp
 		}
 	} else if !errors.Is(merr, sql.ErrNoRows) {
-		return nil, nil, fmt.Errorf("lookup poll message: %w", merr)
+		return nil, nil, 0, fmt.Errorf("lookup poll message: %w", merr)
 	}
 
 	// If we sent the poll, the encrypted secret was stored against our own
@@ -249,7 +256,7 @@ func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride str
 		if chat.Server == types.DefaultUserServer {
 			senderJID = chat
 		} else if chat.Server == types.GroupServer {
-			return nil, knownOptions, fmt.Errorf("poll %s is not in the local store; pass --sender <JID> to vote", pollMsgID)
+			return nil, knownOptions, 0, fmt.Errorf("poll %s is not in the local store; pass --sender <JID> to vote", pollMsgID)
 		}
 	}
 
@@ -265,7 +272,7 @@ func buildPollVoteInfo(a *app.App, chat types.JID, pollMsgID, senderOverride str
 		ID:        pollMsgID,
 		Timestamp: ts,
 	}
-	return info, knownOptions, nil
+	return info, knownOptions, selectableCount, nil
 }
 
 func persistOutboundVote(ctx context.Context, a *app.App, chat types.JID, pollMsgID, voteMsgID string, options []string, now time.Time) {
@@ -306,7 +313,7 @@ func executeDelegatedPollVote(ctx context.Context, a *app.App, req sendDelegateR
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	info, knownOptions, err := buildPollVoteInfo(a, toJID, req.ID, req.Sender)
+	info, knownOptions, selectableCount, err := buildPollVoteInfo(a, toJID, req.ID, req.Sender)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -314,6 +321,9 @@ func executeDelegatedPollVote(ctx context.Context, a *app.App, req sendDelegateR
 		if err := requirePollOptionsExist(knownOptions, cleaned); err != nil {
 			return sendDelegateResponse{}, err
 		}
+	}
+	if selectableCount > 0 && len(cleaned) > int(selectableCount) {
+		return sendDelegateResponse{}, fmt.Errorf("poll allows at most %d selection(s); you selected %d", selectableCount, len(cleaned))
 	}
 	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 		return sendDelegateResponse{}, err
@@ -453,24 +463,19 @@ func resolveVoterName(a *app.App, ctx context.Context, jid string) string {
 	if jid == "" {
 		return ""
 	}
-	if a != nil && a.DB() != nil {
-		if c, err := a.DB().GetContact(jid); err == nil {
-			if name := strings.TrimSpace(c.Name); name != "" {
-				return name
-			}
+	if c, err := a.DB().GetContact(jid); err == nil {
+		if name := strings.TrimSpace(c.Name); name != "" {
+			return name
 		}
 	}
 	parsed, err := types.ParseJID(jid)
 	if err != nil {
 		return ""
 	}
-	if a == nil || a.WA() == nil {
-		return ""
-	}
 	return a.WA().ResolveChatName(ctx, parsed, "")
 }
 
-func renderPollShow(w *os.File, a *app.App, ctx context.Context, poll store.Poll, votes []store.PollVote, aggregates map[string]int) {
+func renderPollShow(w io.Writer, a *app.App, ctx context.Context, poll store.Poll, votes []store.PollVote, aggregates map[string]int) {
 	fmt.Fprintf(w, "Poll: %s\n", poll.Question)
 	fmt.Fprintf(w, "Chat: %s   Msg: %s   Selectable: %d\n", poll.ChatJID, poll.MsgID, poll.SelectableCount)
 	fmt.Fprintf(w, "\nResults (%d voter(s)):\n", len(votes))
@@ -565,7 +570,7 @@ func pollsToJSON(polls []store.Poll) []pollListItemJSON {
 	return out
 }
 
-func renderPollsList(w *os.File, polls []store.Poll) {
+func renderPollsList(w io.Writer, polls []store.Poll) {
 	if len(polls) == 0 {
 		fmt.Fprintln(w, "No polls.")
 		return

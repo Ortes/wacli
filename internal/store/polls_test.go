@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -174,7 +175,7 @@ func TestDeletePollRemovesVotes(t *testing.T) {
 	}
 	if _, err := db.GetPoll("chat@s.whatsapp.net", "P1"); err == nil {
 		t.Fatal("expected GetPoll to return ErrNoRows after delete")
-	} else if !IsPollNotFound(err) {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected sql.ErrNoRows, got %v", err)
 	}
 	votes, err := db.ListPollVotes("chat@s.whatsapp.net", "P1")
@@ -188,11 +189,7 @@ func TestDeletePollRemovesVotes(t *testing.T) {
 
 func TestUpsertPollRejectsMissingKey(t *testing.T) {
 	db := openTestDB(t)
-	err := db.UpsertPoll(Poll{Question: "Q?", Options: []string{"a", "b"}})
-	if err == nil {
+	if err := db.UpsertPoll(Poll{Question: "Q?", Options: []string{"a", "b"}}); err == nil {
 		t.Fatal("expected error for missing chat/msg id")
-	}
-	if errors.Is(err, nil) {
-		t.Fatal("nil error wrapping unexpected")
 	}
 }

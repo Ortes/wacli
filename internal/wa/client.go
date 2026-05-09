@@ -284,10 +284,10 @@ func (c *Client) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, 
 	info := *pollInfo
 	if cli.Store != nil && cli.Store.LIDMigrationTimestamp > 0 {
 		if info.Chat.Server == types.DefaultUserServer {
-			info.Chat = c.resolvePNToLIDLocked(ctx, cli, info.Chat)
+			info.Chat = c.resolvePNToLID(ctx, cli, info.Chat)
 		}
 		if info.Sender.Server == types.DefaultUserServer {
-			info.Sender = c.resolvePNToLIDLocked(ctx, cli, info.Sender)
+			info.Sender = c.resolvePNToLID(ctx, cli, info.Sender)
 		}
 	}
 
@@ -302,10 +302,9 @@ func (c *Client) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, 
 	return resp.ID, nil
 }
 
-// resolvePNToLIDLocked translates a phone-number JID to its LID counterpart
-// using the active session store; falls back to the input JID if no mapping
-// exists. Caller already holds (or doesn't need) c.mu.
-func (c *Client) resolvePNToLIDLocked(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
+// resolvePNToLID translates a phone-number JID to its LID counterpart
+// using the active session store; falls back to the input JID if no mapping exists.
+func (c *Client) resolvePNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
 	if cli == nil || cli.Store == nil || cli.Store.LIDs == nil {
 		return jid
 	}

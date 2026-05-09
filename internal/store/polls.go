@@ -1,9 +1,7 @@
 package store
 
 import (
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -302,7 +300,3 @@ func (d *DB) DeletePoll(chatJID, msgID string) error {
 	return tx.Commit()
 }
 
-// IsPollNotFound is a small convenience predicate.
-func IsPollNotFound(err error) bool {
-	return errors.Is(err, sql.ErrNoRows)
-}
